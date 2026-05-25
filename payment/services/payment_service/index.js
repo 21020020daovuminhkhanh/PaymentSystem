@@ -5,6 +5,7 @@ const amqp = require('amqplib');
 const axios = require('axios');
 const crypto = require('crypto');
 const verifyToken = require('./middleware/authMiddleware');
+const requireRole = require('./middleware/roleMiddleware');
 
 const app = express();
 app.use(cors());
@@ -233,28 +234,65 @@ app.get('/payments/:id', verifyToken, async (req, res) => {
   }
 });
 
-app.get('/events', verifyToken, async (req, res) => {
+app.get('/events', verifyToken, requireRole('ADMIN'), async (req, res) => {
   try {
-    const { payment_id } = req.query;
-    const result = payment_id
-      ? await pool.query(
-        `
-        SELECT *
-        FROM event_history
-        WHERE aggregate_id = $1
-        ORDER BY created_at DESC
-        LIMIT 50
-        `,
-        [payment_id]
-      )
-      : await pool.query(
-        `
-        SELECT *
-        FROM event_history
-        ORDER BY created_at DESC
-        LIMIT 50
-        `
-      );
+    const { payment_id, since, until, limit } = req.query;
+    const filters = [];
+    const values = [];
+    const parsedLimit = Math.min(Number(limit) || 200, 500);
+
+    if (payment_id) {
+      values.push(payment_id);
+      filters.push(`eh.aggregate_id = $${values.length}`);
+    }
+
+    if (since) {
+      values.push(new Date(since));
+      filters.push(`eh.created_at >= $${values.length}`);
+    }
+
+    if (until) {
+      values.push(new Date(until));
+      filters.push(`eh.created_at <= $${values.length}`);
+    }
+
+    values.push(parsedLimit);
+
+    const whereClause = filters.length
+      ? `WHERE ${filters.join(' AND ')}`
+      : '';
+
+    const baseQuery = `
+      SELECT
+        eh.*,
+        p.order_id AS payment_order_id,
+        p.amount AS payment_amount,
+        p.status AS current_payment_status,
+        o.user_id,
+        o.customer_email,
+        o.customer_name,
+        u.email AS user_email,
+        u.role AS user_role
+      FROM event_history eh
+      LEFT JOIN payments p
+        ON p.id = eh.aggregate_id
+        OR p.id = NULLIF(eh.payload->>'payment_id', '')::uuid
+      LEFT JOIN orders o
+        ON o.id = p.order_id
+        OR o.id = NULLIF(eh.payload->>'order_id', '')::uuid
+      LEFT JOIN users u
+        ON u.id = o.user_id
+    `;
+
+    const result = await pool.query(
+      `
+      ${baseQuery}
+      ${whereClause}
+      ORDER BY eh.created_at DESC
+      LIMIT $${values.length}
+      `,
+      values
+    );
 
     res.json(result.rows);
   } catch (err) {

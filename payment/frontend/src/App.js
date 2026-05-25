@@ -39,6 +39,18 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+function AdminRoute({ children }) {
+  if (!getToken()) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (getUser().role !== 'ADMIN') {
+    return <Navigate to="/home" replace />;
+  }
+
+  return children;
+}
+
 function LoginPage() {
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
@@ -56,7 +68,7 @@ function LoginPage() {
 
       localStorage.setItem('token', res.data.token);
       localStorage.setItem('user', JSON.stringify(res.data.user));
-      navigate('/home');
+      navigate(res.data.user.role === 'ADMIN' ? '/admin/events' : '/home');
     } catch (err) {
       setMessage(err.response?.data?.message || 'Login failed');
     }
@@ -164,6 +176,7 @@ function RegisterPage() {
 
 function HomePage() {
   const navigate = useNavigate();
+  const user = getUser();
   const [products, setProducts] = useState([]);
   const [cart, setCart] = useState(getCart);
   const [message, setMessage] = useState('');
@@ -247,7 +260,12 @@ function HomePage() {
           <h1>Commerce Home</h1>
           <p>Select products and prepare an order.</p>
         </div>
-        <button onClick={logout}>Logout</button>
+        <div style={styles.headerActions}>
+          {user.role === 'ADMIN' && (
+            <button onClick={() => navigate('/admin/events')}>Admin Events</button>
+          )}
+          <button onClick={logout}>Logout</button>
+        </div>
       </header>
 
       {message && <p>{message}</p>}
@@ -320,7 +338,6 @@ function CheckoutPage() {
   const [checkoutStep, setCheckoutStep] = useState('form');
   const [createdOrder, setCreatedOrder] = useState(null);
   const [activePayment, setActivePayment] = useState(null);
-  const [eventHistory, setEventHistory] = useState([]);
   const [qrImage, setQrImage] = useState('');
 
   const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -336,12 +353,6 @@ function CheckoutPage() {
         getAuthConfig()
       );
       setActivePayment(paymentRes.data);
-
-      const eventRes = await axios.get(
-        `${PAYMENT_API}/events?payment_id=${activePayment.id}`,
-        getAuthConfig()
-      );
-      setEventHistory(eventRes.data);
 
       if (paymentRes.data.status === 'SUCCESS') {
         localStorage.removeItem('cart');
@@ -527,7 +538,6 @@ function CheckoutPage() {
               </div>
             )}
 
-            <EventHistory events={eventHistory} />
           </section>
         )}
 
@@ -540,6 +550,267 @@ function CheckoutPage() {
         )}
 
         {message && <p>{message}</p>}
+      </section>
+    </main>
+  );
+}
+
+function AdminEventsPage() {
+  const navigate = useNavigate();
+  const [orders, setOrders] = useState([]);
+  const [events, setEvents] = useState([]);
+  const [selectedOrderId, setSelectedOrderId] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [sortOrder, setSortOrder] = useState('newest');
+  const [timePreset, setTimePreset] = useState('last24h');
+  const [startTime, setStartTime] = useState('08:00');
+  const [endTime, setEndTime] = useState('15:00');
+  const [message, setMessage] = useState('');
+
+  const getTimeRange = useCallback(() => {
+    const now = new Date();
+    const sinceDate = new Date(now);
+    const untilDate = new Date(now);
+
+    if (timePreset === 'all') {
+      return {};
+    }
+
+    if (timePreset === 'last1h') {
+      sinceDate.setHours(now.getHours() - 1);
+      return {
+        since: sinceDate.toISOString(),
+        until: now.toISOString(),
+      };
+    }
+
+    if (timePreset === 'last24h') {
+      sinceDate.setDate(now.getDate() - 1);
+      return {
+        since: sinceDate.toISOString(),
+        until: now.toISOString(),
+      };
+    }
+
+    if (timePreset === 'today') {
+      sinceDate.setHours(0, 0, 0, 0);
+      untilDate.setHours(23, 59, 59, 999);
+      return {
+        since: sinceDate.toISOString(),
+        until: untilDate.toISOString(),
+      };
+    }
+
+    const [startHour, startMinute] = startTime.split(':').map(Number);
+    const [endHour, endMinute] = endTime.split(':').map(Number);
+    sinceDate.setHours(startHour || 0, startMinute || 0, 0, 0);
+    untilDate.setHours(endHour || 0, endMinute || 0, 59, 999);
+
+    return {
+      since: sinceDate.toISOString(),
+      until: untilDate.toISOString(),
+    };
+  }, [endTime, startTime, timePreset]);
+
+  const loadEvents = useCallback(async () => {
+    try {
+      const timeRange = getTimeRange();
+      const [orderRes, eventRes] = await Promise.all([
+        axios.get(`${ORDER_API}/orders`, getAuthConfig()),
+        axios.get(`${PAYMENT_API}/events`, {
+          ...getAuthConfig(),
+          params: {
+            ...timeRange,
+            limit: 300,
+          },
+        }),
+      ]);
+
+      setOrders(orderRes.data);
+      setEvents(eventRes.data);
+
+      if (!selectedOrderId && orderRes.data.length > 0) {
+        setSelectedOrderId(orderRes.data[0].id);
+      }
+
+      setMessage('');
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Cannot load event log');
+    }
+  }, [getTimeRange, selectedOrderId]);
+
+  useEffect(() => {
+    loadEvents();
+    const timer = setInterval(loadEvents, 2000);
+
+    return () => clearInterval(timer);
+  }, [loadEvents]);
+
+  const logout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    localStorage.removeItem('cart');
+    navigate('/login');
+  };
+
+  const visibleEvents = useMemo(() => {
+    const normalizedSearch = searchTerm.trim().toLowerCase();
+
+    const selectedOrderEvents = selectedOrderId
+      ? events.filter((event) => (
+        event.payload?.order_id === selectedOrderId
+        || event.payment_order_id === selectedOrderId
+      ))
+      : events;
+
+    const filteredEvents = normalizedSearch
+      ? selectedOrderEvents.filter((event) => {
+        const searchableText = [
+          event.service_name,
+          event.event_name,
+          event.status,
+          event.payload?.order_id,
+          event.payload?.payment_id,
+          event.payment_order_id,
+          event.customer_name,
+          event.customer_email,
+          event.user_email,
+          event.user_role,
+          event.payload?.status,
+          event.payload?.amount,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+
+        return searchableText.includes(normalizedSearch);
+      })
+      : selectedOrderEvents;
+
+    return [...filteredEvents].sort((a, b) => {
+      const first = new Date(a.created_at).getTime();
+      const second = new Date(b.created_at).getTime();
+
+      return sortOrder === 'newest'
+        ? second - first
+        : first - second;
+    });
+  }, [events, searchTerm, selectedOrderId, sortOrder]);
+
+  const orderRows = useMemo(() => (
+    orders.map((order) => {
+      const orderEvents = events.filter((event) => (
+        event.payload?.order_id === order.id
+        || event.payment_order_id === order.id
+      ));
+      const latestEvent = orderEvents
+        .map((event) => new Date(event.created_at).getTime())
+        .sort((a, b) => b - a)[0];
+
+      return {
+        ...order,
+        eventCount: orderEvents.length,
+        latestEvent,
+      };
+    })
+  ), [events, orders]);
+
+  const selectedOrder = orders.find((order) => order.id === selectedOrderId);
+
+  return (
+    <main style={styles.page}>
+      <header style={styles.header}>
+        <div>
+          <h1>Admin Event Monitor</h1>
+          <p>Payment event lifecycle and consumer processing logs.</p>
+        </div>
+        <div style={styles.headerActions}>
+          <button onClick={() => navigate('/home')}>Home</button>
+          <button onClick={loadEvents}>Refresh</button>
+          <button onClick={logout}>Logout</button>
+        </div>
+      </header>
+
+      {message && <p>{message}</p>}
+
+      <section style={styles.adminShell}>
+        <aside style={styles.orderListPanel}>
+          <h2>Orders</h2>
+          <div style={styles.orderList}>
+            {orderRows.map((order) => (
+              <button
+                key={order.id}
+                type="button"
+                onClick={() => setSelectedOrderId(order.id)}
+                style={{
+                  ...styles.orderListItem,
+                  ...(selectedOrderId === order.id ? styles.orderListItemActive : {}),
+                }}
+              >
+                <strong>{order.customer_name || 'Customer'}</strong>
+                <span>{order.customer_email || '-'}</span>
+                <span>Order: {order.id}</span>
+                <span>Status: {order.status} | Events: {order.eventCount}</span>
+              </button>
+            ))}
+          </div>
+        </aside>
+
+        <section style={styles.eventWorkspace}>
+          {selectedOrder && (
+            <section style={styles.selectedOrderPanel}>
+              <div>
+                <h2>Order {selectedOrder.id}</h2>
+                <p>{selectedOrder.customer_name || '-'} / {selectedOrder.customer_email || '-'}</p>
+              </div>
+              <div style={styles.selectedOrderMeta}>
+                <strong>Status: {selectedOrder.status}</strong>
+                <span>Total: {selectedOrder.total_amount}</span>
+              </div>
+            </section>
+          )}
+
+          <section style={styles.adminToolbar}>
+            <input
+              type="search"
+              placeholder="Search payment, user, customer, service..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+
+            <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)}>
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+            </select>
+          </section>
+
+          <section style={styles.timeToolbar}>
+            <select value={timePreset} onChange={(e) => setTimePreset(e.target.value)}>
+              <option value="last24h">Last 24 hours</option>
+              <option value="last1h">Last hour</option>
+              <option value="today">Today</option>
+              <option value="customToday">Custom today</option>
+              <option value="all">All logs</option>
+            </select>
+
+            {timePreset === 'customToday' && (
+              <>
+                <input
+                  type="time"
+                  value={startTime}
+                  onChange={(e) => setStartTime(e.target.value)}
+                />
+                <input
+                  type="time"
+                  value={endTime}
+                  onChange={(e) => setEndTime(e.target.value)}
+                />
+              </>
+            )}
+          </section>
+
+          <EventHistory events={visibleEvents} />
+        </section>
       </section>
     </main>
   );
@@ -561,9 +832,22 @@ function EventHistory({ events }) {
       <div style={styles.eventList}>
         {events.map((event) => (
           <div key={event.id} style={styles.eventRow}>
-            <strong>{event.service_name}</strong>
-            <span>{event.event_name} - {event.status}</span>
-            <small>Retry: {event.retry_count}</small>
+            <div>
+              <strong>{event.service_name}</strong>
+              <small>{new Date(event.created_at).toLocaleTimeString()}</small>
+            </div>
+            <div style={styles.eventDetails}>
+              <span>{event.event_name} - {event.status}</span>
+              <small>Order: {event.payload?.order_id || event.payment_order_id || '-'}</small>
+              <small>Payment: {event.payload?.payment_id || '-'}</small>
+              <small>User: {event.user_email || '-'} ({event.user_role || '-'})</small>
+              <small>Customer: {event.customer_name || '-'} / {event.customer_email || '-'}</small>
+            </div>
+            <div style={styles.eventMeta}>
+              <small>Status: {event.payload?.status || event.current_payment_status || '-'}</small>
+              <small>Amount: {event.payload?.amount || event.payment_amount || '-'}</small>
+              <small>Retry: {event.retry_count}</small>
+            </div>
           </div>
         ))}
       </div>
@@ -593,6 +877,14 @@ function App() {
             </ProtectedRoute>
           )}
         />
+        <Route
+          path="/admin/events"
+          element={(
+            <AdminRoute>
+              <AdminEventsPage />
+            </AdminRoute>
+          )}
+        />
         <Route path="*" element={<Navigate to={getToken() ? '/home' : '/login'} replace />} />
       </Routes>
     </BrowserRouter>
@@ -611,6 +903,75 @@ const styles = {
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 16,
+  },
+  headerActions: {
+    display: 'flex',
+    gap: 8,
+    alignItems: 'center',
+  },
+  adminToolbar: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) 160px',
+    gap: 12,
+    margin: '20px 0',
+  },
+  timeToolbar: {
+    display: 'grid',
+    gridTemplateColumns: '180px 120px 120px',
+    gap: 12,
+    margin: '0 0 20px',
+  },
+  adminShell: {
+    display: 'grid',
+    gridTemplateColumns: '360px minmax(0, 1fr)',
+    gap: 20,
+    alignItems: 'start',
+  },
+  orderListPanel: {
+    border: '1px solid #ddd',
+    borderRadius: 8,
+    padding: 16,
+    background: '#fafafa',
+    position: 'sticky',
+    top: 16,
+  },
+  orderList: {
+    display: 'grid',
+    gap: 8,
+    maxHeight: 680,
+    overflowY: 'auto',
+  },
+  orderListItem: {
+    display: 'grid',
+    gap: 4,
+    textAlign: 'left',
+    border: '1px solid #ddd',
+    borderRadius: 8,
+    padding: 10,
+    background: '#fff',
+    cursor: 'pointer',
+    overflowWrap: 'anywhere',
+  },
+  orderListItemActive: {
+    borderColor: '#3b6ea8',
+    background: '#f0f6ff',
+  },
+  eventWorkspace: {
+    minWidth: 0,
+  },
+  selectedOrderPanel: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    gap: 16,
+    border: '1px solid #ddd',
+    borderRadius: 8,
+    padding: 16,
+    background: '#fff',
+  },
+  selectedOrderMeta: {
+    display: 'grid',
+    gap: 6,
+    textAlign: 'right',
   },
   panel: {
     maxWidth: 480,
@@ -729,12 +1090,22 @@ const styles = {
   },
   eventRow: {
     display: 'grid',
-    gridTemplateColumns: '180px 1fr 80px',
-    gap: 8,
-    alignItems: 'center',
+    gridTemplateColumns: '220px minmax(0, 1fr) 150px',
+    gap: 12,
+    alignItems: 'start',
     borderBottom: '1px solid #eee',
     padding: '8px 0',
     fontSize: 14,
+  },
+  eventDetails: {
+    display: 'grid',
+    gap: 4,
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+  },
+  eventMeta: {
+    display: 'grid',
+    gap: 4,
   },
 };
 

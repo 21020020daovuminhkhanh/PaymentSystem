@@ -76,7 +76,7 @@ RabbitMQ login: guest / guest
 pgAdmin: http://localhost:5050
 ```
 
-3. Register/login, add products, create an order, then click `Start Demo Payment`.
+3. Register/login as a `BUYER`, add products, create an order, then click `Start Demo Payment`.
 
 4. Explain the lifecycle:
 
@@ -84,7 +84,15 @@ pgAdmin: http://localhost:5050
 PENDING -> PaymentCreated -> PROCESSING -> PaymentStatusChanged -> SUCCESS
 ```
 
-5. Watch logs:
+5. Register/login as an `ADMIN` and open:
+
+```text
+http://localhost:3000/admin/events
+```
+
+Use this page to show the event log outside the buyer checkout flow.
+
+6. Watch logs:
 
 ```text
 [Payment Service] Payment created: <payment_id>
@@ -95,7 +103,7 @@ PENDING -> PaymentCreated -> PROCESSING -> PaymentStatusChanged -> SUCCESS
 [Broker] Published PaymentStatusChanged
 ```
 
-6. Failure isolation demo:
+7. Failure isolation demo:
 
 ```bash
 SIMULATE_NOTIFICATION_FAILURE=true docker compose up --build
