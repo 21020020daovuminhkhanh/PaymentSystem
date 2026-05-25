@@ -1,4 +1,16 @@
 node_modules
 build
-.git
+package-lock.json
 npm-debug.log
+.env
+.gitignore
+README.md
+src/App.css
+src/App.test.js
+src/logo.svg
+src/setupTests.js
+public/favicon.ico
+public/logo192.png
+public/logo512.png
+public/manifest.json
+public/robots.txt

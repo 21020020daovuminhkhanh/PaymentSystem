@@ -1,0 +1,10 @@
+{
+  "name": "analytics_service",
+  "version": "1.0.0",
+  "main": "index.js",
+  "type": "commonjs",
+  "dependencies": {
+    "amqplib": "^1.0.3",
+    "pg": "^8.20.0"
+  }
+}

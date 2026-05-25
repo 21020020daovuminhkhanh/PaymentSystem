@@ -11,306 +11,426 @@ app.use(cors());
 app.use(express.json());
 
 const PORT = 3002;
-
-// Simple UUID-like generator
-const generateId = () => crypto.randomUUID();
-
-// Health check
-app.get('/', (req, res) => {
-    res.send('Payment Service is running');
-});
-
-// Payment API
-app.post('/payments', verifyToken, async (req, res) => {
-    try {
-        const { order_id, idempotency_key } = req.body;
-
-        if (!order_id || !idempotency_key) {
-            return res.status(400).json({
-                message: 'order_id and idempotency_key are required',
-            });
-        }
-
-        //
-        // 1. Check idempotency
-        //
-        const existing = await pool.query(
-            'SELECT * FROM payments WHERE idempotency_key = $1',
-            [idempotency_key]
-        );
-
-        if (existing.rows.length > 0) {
-            const existingPayment = existing.rows[0];
-
-            if (req.user.role !== 'ADMIN') {
-                const existingOrder = await pool.query(
-                    'SELECT user_id FROM orders WHERE id = $1',
-                    [existingPayment.order_id]
-                );
-
-                if (
-                    existingOrder.rows.length === 0
-                    || existingOrder.rows[0].user_id !== req.user.userId
-                ) {
-                    return res.status(403).json({
-                        message: 'Forbidden',
-                    });
-                }
-            }
-
-            return res.json({
-                message: 'Duplicate payment prevented',
-                payment: existingPayment,
-            });
-        }
-
-        //
-        // 2. Get order
-        //
-        const orderResponse = await axios.get(
-            `http://order-service:3001/orders/${order_id}`,
-            {
-                headers: {
-                    Authorization: req.headers.authorization,
-                },
-            }
-        );
-
-        const order = orderResponse.data;
-
-        if (req.user.role !== 'ADMIN' && order.user_id !== req.user.userId) {
-            return res.status(403).json({
-                message: 'Forbidden',
-            });
-        }
-
-        //
-        // 3. Prevent double payment
-        //
-        if (order.status === 'PAID') {
-            return res.status(400).json({
-                message: 'Order already paid',
-            });
-        }
-
-        //
-        // 4. Get actual amount
-        //
-        const amount = order.total_amount;
-
-        console.log('Processing payment with amount:', amount);
-
-        //
-        // 5. Fake payment processing
-        //
-        const paymentId = generateId();
-
-        const result = await pool.query(
-            `
-            INSERT INTO payments (
-                id,
-                order_id,
-                amount,
-                status,
-                idempotency_key
-            )
-            VALUES ($1, $2, $3, $4, $5)
-            RETURNING *
-            `,
-            [
-                paymentId,
-                order_id,
-                amount,
-                'SUCCESS',
-                idempotency_key
-            ]
-        );
-
-        //
-        // 6. Update order status
-        //
-        await pool.query(
-            `
-            UPDATE orders
-            SET status = $1
-            WHERE id = $2
-            `,
-            ['PAID', order_id]
-        );
-
-        //
-        // 7. Publish event
-        //
-        channel.publish(
-            'payment.success',
-            '',
-            Buffer.from(
-                JSON.stringify({
-                    order_id,
-                    payment_id: paymentId,
-                    customer_email: order.customer_email,
-                    customer_name: order.customer_name,
-                    amount,
-                    status: 'SUCCESS',
-                })
-            )
-        );
-
-        res.json(result.rows[0]);
-
-    } catch (err) {
-        console.error(err);
-        res.status(500).send('Payment error');
-    }
-});
-
-app.get('/qr-pay/:orderId', (req, res, next) => {
-    const { token } = req.query;
-
-    if (!token) {
-        return res.status(401).send('<h1>Missing payment token</h1>');
-    }
-
-    req.headers.authorization = `Bearer ${token}`;
-    next();
-}, verifyToken, async (req, res) => {
-    try {
-        const order_id = req.params.orderId;
-        const idempotency_key = `qr-${order_id}`;
-
-        const existing = await pool.query(
-            'SELECT * FROM payments WHERE idempotency_key = $1',
-            [idempotency_key]
-        );
-
-        if (existing.rows.length > 0) {
-            return res.send(`
-                <html>
-                    <body style="font-family: Arial; text-align: center; padding: 40px;">
-                        <h1>Payment already completed</h1>
-                        <p>You can close this page.</p>
-                    </body>
-                </html>
-            `);
-        }
-
-        const orderResponse = await axios.get(
-            `http://order-service:3001/orders/${order_id}`,
-            {
-                headers: {
-                    Authorization: req.headers.authorization,
-                },
-            }
-        );
-
-        const order = orderResponse.data;
-
-        if (req.user.role !== 'ADMIN' && order.user_id !== req.user.userId) {
-            return res.status(403).send('<h1>Forbidden</h1>');
-        }
-
-        if (order.status === 'PAID') {
-            return res.send(`
-                <html>
-                    <body style="font-family: Arial; text-align: center; padding: 40px;">
-                        <h1>Order already paid</h1>
-                        <p>You can close this page.</p>
-                    </body>
-                </html>
-            `);
-        }
-
-        const amount = order.total_amount;
-        const paymentId = generateId();
-
-        await pool.query(
-            `
-            INSERT INTO payments (
-                id,
-                order_id,
-                amount,
-                status,
-                idempotency_key
-            )
-            VALUES ($1, $2, $3, $4, $5)
-            `,
-            [
-                paymentId,
-                order_id,
-                amount,
-                'SUCCESS',
-                idempotency_key
-            ]
-        );
-
-        await pool.query(
-            `
-            UPDATE orders
-            SET status = $1
-            WHERE id = $2
-            `,
-            ['PAID', order_id]
-        );
-
-        channel.publish(
-            'payment.success',
-            '',
-            Buffer.from(
-                JSON.stringify({
-                    order_id,
-                    payment_id: paymentId,
-                    customer_email: order.customer_email,
-                    customer_name: order.customer_name,
-                    amount,
-                    status: 'SUCCESS',
-                })
-            )
-        );
-
-        res.send(`
-            <html>
-                <body style="font-family: Arial; text-align: center; padding: 40px;">
-                    <h1>Payment successful</h1>
-                    <p>Order ${order_id} has been paid.</p>
-                    <p>You can close this page.</p>
-                </body>
-            </html>
-        `);
-    } catch (err) {
-        console.error(err);
-        res.status(500).send('<h1>QR payment error</h1>');
-    }
-});
-
-app.listen(PORT, () => {
-    console.log(`Payment Service running on port ${PORT}`);
-});
+const SERVICE_NAME = 'Payment Service';
+const EXCHANGE = 'payment.events';
+const ROUTING_KEYS = {
+  paymentCreated: 'payment.created',
+  paymentStatusChanged: 'payment.status_changed',
+};
 
 let channel;
 
-async function connectRabbitMQ() {
-    let retries = 0;
-    const maxRetries = 30;
-    
-    while (retries < maxRetries) {
-        try {
-            const connection = await amqp.connect('amqp://rabbitmq');
-            channel = await connection.createChannel();
+const generateId = () => crypto.randomUUID();
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-            await channel.assertExchange('payment.success', 'fanout', {
-                durable: false,
-            });
+async function ensureSchema() {
+  let retries = 0;
+  const maxRetries = 30;
 
-            console.log('Connected to RabbitMQ');
-            return;
-        } catch (err) {
-            retries++;
-            console.log(`Failed to connect to RabbitMQ (attempt ${retries}/${maxRetries}), retrying in 1s...`);
-            await new Promise(resolve => setTimeout(resolve, 1000));
-        }
+  while (retries < maxRetries) {
+    try {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS event_history (
+          id UUID PRIMARY KEY,
+          event_id UUID NOT NULL,
+          event_name VARCHAR(100) NOT NULL,
+          routing_key VARCHAR(100) NOT NULL,
+          service_name VARCHAR(100) NOT NULL,
+          aggregate_id UUID,
+          status VARCHAR(50) NOT NULL,
+          retry_count INT NOT NULL DEFAULT 0,
+          payload JSONB NOT NULL,
+          message TEXT,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      return;
+    } catch (err) {
+      retries += 1;
+      console.log(`[${SERVICE_NAME}] PostgreSQL connect attempt ${retries}/${maxRetries} failed`);
+      await wait(1000);
     }
-    
-    console.error('Failed to connect to RabbitMQ after maximum retries');
+  }
+
+  throw new Error('PostgreSQL is not ready');
 }
 
-connectRabbitMQ();
+function toEventName(routingKey) {
+  return routingKey
+    .split('.')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('');
+}
+
+async function logEvent({ event, routingKey, serviceName, status, retryCount = 0, message }) {
+  await pool.query(
+    `
+    INSERT INTO event_history (
+      id, event_id, event_name, routing_key, service_name,
+      aggregate_id, status, retry_count, payload, message
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+    `,
+    [
+      generateId(),
+      event.event_id,
+      event.event_name,
+      routingKey,
+      serviceName,
+      event.payment_id || event.order_id || null,
+      status,
+      retryCount,
+      event,
+      message || null,
+    ]
+  );
+}
+
+async function publishEvent(routingKey, payload) {
+  if (!channel) {
+    throw new Error('RabbitMQ channel is not ready');
+  }
+
+  const event = {
+    event_id: generateId(),
+    event_name: toEventName(routingKey),
+    occurred_at: new Date().toISOString(),
+    ...payload,
+  };
+
+  channel.publish(
+    EXCHANGE,
+    routingKey,
+    Buffer.from(JSON.stringify(event)),
+    {
+      contentType: 'application/json',
+      persistent: true,
+      headers: {
+        retry_count: 0,
+      },
+    }
+  );
+
+  await logEvent({
+    event,
+    routingKey,
+    serviceName: SERVICE_NAME,
+    status: 'PUBLISHED',
+    message: `[Broker] Published ${event.event_name}`,
+  });
+
+  console.log(`[Broker] Published ${event.event_name}`);
+  return event;
+}
+
+async function connectRabbitMQ() {
+  let retries = 0;
+  const maxRetries = 30;
+
+  while (retries < maxRetries) {
+    try {
+      const connection = await amqp.connect(process.env.RABBITMQ_URL || 'amqp://rabbitmq');
+      channel = await connection.createChannel();
+
+      await channel.assertExchange(EXCHANGE, 'topic', {
+        durable: true,
+      });
+
+      await startPaymentProcessor(channel);
+      console.log(`[${SERVICE_NAME}] Connected to RabbitMQ`);
+      return;
+    } catch (err) {
+      retries += 1;
+      console.log(`[${SERVICE_NAME}] RabbitMQ connect attempt ${retries}/${maxRetries} failed`);
+      await wait(1000);
+    }
+  }
+
+  console.error(`[${SERVICE_NAME}] Failed to connect to RabbitMQ`);
+}
+
+async function startPaymentProcessor(consumerChannel) {
+  const queue = 'payment.processor.payment-created';
+
+  await consumerChannel.assertQueue(queue, {
+    durable: true,
+  });
+  await consumerChannel.bindQueue(queue, EXCHANGE, ROUTING_KEYS.paymentCreated);
+  await consumerChannel.prefetch(1);
+
+  console.log(`[${SERVICE_NAME}] Payment processor listening for PaymentCreated`);
+
+  consumerChannel.consume(queue, async (msg) => {
+    if (!msg) {
+      return;
+    }
+
+    const event = JSON.parse(msg.content.toString());
+
+    try {
+      console.log(`[${SERVICE_NAME}] Consumed PaymentCreated`);
+      await logEvent({
+        event,
+        routingKey: ROUTING_KEYS.paymentCreated,
+        serviceName: `${SERVICE_NAME} Processor`,
+        status: 'CONSUMED',
+      });
+
+      await pool.query(
+        'UPDATE payments SET status = $1 WHERE id = $2',
+        ['PROCESSING', event.payment_id]
+      );
+
+      await publishEvent(ROUTING_KEYS.paymentStatusChanged, {
+        payment_id: event.payment_id,
+        order_id: event.order_id,
+        amount: event.amount,
+        status: 'PROCESSING',
+      });
+
+      await wait(Number(process.env.PAYMENT_PROCESSING_DELAY_MS || 2500));
+
+      const finalStatus = process.env.SIMULATE_PAYMENT_FAILURE === 'true'
+        ? 'FAILED'
+        : 'SUCCESS';
+
+      await pool.query(
+        'UPDATE payments SET status = $1 WHERE id = $2',
+        [finalStatus, event.payment_id]
+      );
+
+      await publishEvent(ROUTING_KEYS.paymentStatusChanged, {
+        payment_id: event.payment_id,
+        order_id: event.order_id,
+        amount: event.amount,
+        status: finalStatus,
+      });
+
+      consumerChannel.ack(msg);
+    } catch (err) {
+      console.error(`[${SERVICE_NAME}] Processor failed: ${err.message}`);
+      consumerChannel.nack(msg, false, true);
+    }
+  });
+}
+
+app.get('/', (req, res) => {
+  res.send('Payment Service is running');
+});
+
+app.get('/payments/:id', verifyToken, async (req, res) => {
+  try {
+    const result = await pool.query('SELECT * FROM payments WHERE id = $1', [req.params.id]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ message: 'Payment not found' });
+    }
+
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send('Error fetching payment');
+  }
+});
+
+app.get('/events', verifyToken, async (req, res) => {
+  try {
+    const { payment_id } = req.query;
+    const result = payment_id
+      ? await pool.query(
+        `
+        SELECT *
+        FROM event_history
+        WHERE aggregate_id = $1
+        ORDER BY created_at DESC
+        LIMIT 50
+        `,
+        [payment_id]
+      )
+      : await pool.query(
+        `
+        SELECT *
+        FROM event_history
+        ORDER BY created_at DESC
+        LIMIT 50
+        `
+      );
+
+    res.json(result.rows);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send('Error fetching events');
+  }
+});
+
+app.post('/payments', verifyToken, async (req, res) => {
+  try {
+    const { order_id, idempotency_key } = req.body;
+
+    if (!order_id || !idempotency_key) {
+      return res.status(400).json({
+        message: 'order_id and idempotency_key are required',
+      });
+    }
+
+    const existing = await pool.query(
+      'SELECT * FROM payments WHERE idempotency_key = $1',
+      [idempotency_key]
+    );
+
+    if (existing.rows.length > 0) {
+      return res.json({
+        message: 'Duplicate payment prevented',
+        payment: existing.rows[0],
+      });
+    }
+
+    const orderResponse = await axios.get(
+      `http://order-service:3001/orders/${order_id}`,
+      {
+        headers: {
+          Authorization: req.headers.authorization,
+        },
+      }
+    );
+
+    const order = orderResponse.data;
+
+    if (req.user.role !== 'ADMIN' && order.user_id !== req.user.userId) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+
+    if (order.status === 'PAID') {
+      return res.status(400).json({ message: 'Order already paid' });
+    }
+
+    const paymentId = generateId();
+    const amount = order.total_amount;
+
+    const result = await pool.query(
+      `
+      INSERT INTO payments (id, order_id, amount, status, idempotency_key)
+      VALUES ($1, $2, $3, $4, $5)
+      RETURNING *
+      `,
+      [paymentId, order_id, amount, 'PENDING', idempotency_key]
+    );
+
+    console.log(`[${SERVICE_NAME}] Payment created: ${paymentId}`);
+
+    await publishEvent(ROUTING_KEYS.paymentCreated, {
+      payment_id: paymentId,
+      order_id,
+      customer_email: order.customer_email,
+      customer_name: order.customer_name,
+      amount,
+      status: 'PENDING',
+    });
+
+    res.status(202).json(result.rows[0]);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send('Payment error');
+  }
+});
+
+app.get('/qr-pay/:orderId', (req, res, next) => {
+  const { token } = req.query;
+
+  if (!token) {
+    return res.status(401).send('<h1>Missing payment token</h1>');
+  }
+
+  req.headers.authorization = `Bearer ${token}`;
+  next();
+}, verifyToken, async (req, res) => {
+  try {
+    const order_id = req.params.orderId;
+    const idempotency_key = `qr-${order_id}`;
+
+    const existing = await pool.query(
+      'SELECT * FROM payments WHERE idempotency_key = $1',
+      [idempotency_key]
+    );
+
+    if (existing.rows.length > 0) {
+      return res.send(`
+        <html>
+          <body style="font-family: Arial; text-align: center; padding: 40px;">
+            <h1>Payment already submitted</h1>
+            <p>Status: ${existing.rows[0].status}</p>
+            <p>You can close this page.</p>
+          </body>
+        </html>
+      `);
+    }
+
+    const orderResponse = await axios.get(
+      `http://order-service:3001/orders/${order_id}`,
+      {
+        headers: {
+          Authorization: req.headers.authorization,
+        },
+      }
+    );
+
+    const order = orderResponse.data;
+
+    if (req.user.role !== 'ADMIN' && order.user_id !== req.user.userId) {
+      return res.status(403).send('<h1>Forbidden</h1>');
+    }
+
+    if (order.status === 'PAID') {
+      return res.send(`
+        <html>
+          <body style="font-family: Arial; text-align: center; padding: 40px;">
+            <h1>Order already paid</h1>
+            <p>You can close this page.</p>
+          </body>
+        </html>
+      `);
+    }
+
+    const paymentId = generateId();
+    const amount = order.total_amount;
+
+    await pool.query(
+      `
+      INSERT INTO payments (id, order_id, amount, status, idempotency_key)
+      VALUES ($1, $2, $3, $4, $5)
+      `,
+      [paymentId, order_id, amount, 'PENDING', idempotency_key]
+    );
+
+    console.log(`[${SERVICE_NAME}] Payment created: ${paymentId}`);
+
+    await publishEvent(ROUTING_KEYS.paymentCreated, {
+      payment_id: paymentId,
+      order_id,
+      customer_email: order.customer_email,
+      customer_name: order.customer_name,
+      amount,
+      status: 'PENDING',
+    });
+
+    res.send(`
+      <html>
+        <body style="font-family: Arial; text-align: center; padding: 40px;">
+          <h1>Payment submitted</h1>
+          <p>Payment ID: ${paymentId}</p>
+          <p>Status will update asynchronously.</p>
+          <p>You can close this page.</p>
+        </body>
+      </html>
+    `);
+  } catch (err) {
+    console.error(err);
+    res.status(500).send('<h1>QR payment error</h1>');
+  }
+});
+
+app.listen(PORT, async () => {
+  await ensureSchema();
+  await connectRabbitMQ();
+  console.log(`[${SERVICE_NAME}] Running on port ${PORT}`);
+});

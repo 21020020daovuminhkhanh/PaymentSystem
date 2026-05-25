@@ -271,20 +271,28 @@ async function startConsumer() {
       const connection = await amqp.connect('amqp://rabbitmq');
       const channel = await connection.createChannel();
 
-      const exchange = 'payment.success';
-      const queue = 'order.payment.success';
+      const exchange = 'payment.events';
+      const queue = 'order.payment-status-changed';
 
-      await channel.assertExchange(exchange, 'fanout', {
-        durable: false,
+      await channel.assertExchange(exchange, 'topic', {
+        durable: true,
       });
-      await channel.assertQueue(queue);
-      await channel.bindQueue(queue, exchange, '');
+      await channel.assertQueue(queue, {
+        durable: true,
+      });
+      await channel.bindQueue(queue, exchange, 'payment.status_changed');
 
       console.log('Order Service listening for payment events...');
 
       channel.consume(queue, async (msg) => {
         const data = JSON.parse(msg.content.toString());
 
+        if (data.status !== 'SUCCESS') {
+          channel.ack(msg);
+          return;
+        }
+
+        console.log('[Order Service] Consumed PaymentStatusChanged SUCCESS');
         console.log('Updating order status to PAID:', data.order_id);
 
         await pool.query(

@@ -1,7 +1,8 @@
 {
   "dependencies": {
     "amqplib": "^1.0.3",
-    "nodemailer": "^7.0.10"
+    "nodemailer": "^7.0.10",
+    "pg": "^8.20.0"
   },
   "name": "notification_service",
   "version": "1.0.0",

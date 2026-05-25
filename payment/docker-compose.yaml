@@ -13,6 +13,9 @@ services:
 
   rabbitmq:
     image: rabbitmq:3-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -31,6 +34,9 @@ services:
     build: ./services/payment_service
     environment:
       JWT_SECRET: ${JWT_SECRET:-payment-system-dev-secret}
+      RABBITMQ_URL: amqp://rabbitmq
+      PAYMENT_PROCESSING_DELAY_MS: ${PAYMENT_PROCESSING_DELAY_MS:-2500}
+      SIMULATE_PAYMENT_FAILURE: ${SIMULATE_PAYMENT_FAILURE:-false}
     ports:
       - "3002:3002"
     depends_on:
@@ -42,7 +48,26 @@ services:
     environment:
       EMAIL_USER: ${EMAIL_USER:-}
       EMAIL_PASS: ${EMAIL_PASS:-}
+      RABBITMQ_URL: amqp://rabbitmq
+      SIMULATE_NOTIFICATION_FAILURE: ${SIMULATE_NOTIFICATION_FAILURE:-false}
     depends_on:
+      - postgres
+      - rabbitmq
+
+  audit-service:
+    build: ./services/audit_service
+    environment:
+      RABBITMQ_URL: amqp://rabbitmq
+    depends_on:
+      - postgres
+      - rabbitmq
+
+  analytics-service:
+    build: ./services/analytics_service
+    environment:
+      RABBITMQ_URL: amqp://rabbitmq
+    depends_on:
+      - postgres
       - rabbitmq
     
   user_service:

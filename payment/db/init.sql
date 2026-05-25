@@ -44,3 +44,23 @@ CREATE TABLE IF NOT EXISTS payments (
     idempotency_key VARCHAR(255) UNIQUE NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS event_history (
+    id UUID PRIMARY KEY,
+    event_id UUID NOT NULL,
+    event_name VARCHAR(100) NOT NULL,
+    routing_key VARCHAR(100) NOT NULL,
+    service_name VARCHAR(100) NOT NULL,
+    aggregate_id UUID,
+    status VARCHAR(50) NOT NULL,
+    retry_count INT NOT NULL DEFAULT 0,
+    payload JSONB NOT NULL,
+    message TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_history_created_at
+ON event_history (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_event_history_aggregate_id
+ON event_history (aggregate_id);

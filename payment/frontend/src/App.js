@@ -319,6 +319,8 @@ function CheckoutPage() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [checkoutStep, setCheckoutStep] = useState('form');
   const [createdOrder, setCreatedOrder] = useState(null);
+  const [activePayment, setActivePayment] = useState(null);
+  const [eventHistory, setEventHistory] = useState([]);
   const [qrImage, setQrImage] = useState('');
 
   const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -328,18 +330,45 @@ function CheckoutPage() {
       return;
     }
 
-    const res = await axios.get(
+    if (activePayment) {
+      const paymentRes = await axios.get(
+        `${PAYMENT_API}/payments/${activePayment.id}`,
+        getAuthConfig()
+      );
+      setActivePayment(paymentRes.data);
+
+      const eventRes = await axios.get(
+        `${PAYMENT_API}/events?payment_id=${activePayment.id}`,
+        getAuthConfig()
+      );
+      setEventHistory(eventRes.data);
+
+      if (paymentRes.data.status === 'SUCCESS') {
+        localStorage.removeItem('cart');
+        setCart([]);
+        setCheckoutStep('success');
+        setMessage('Payment success. Event consumers processed asynchronously.');
+      }
+
+      if (paymentRes.data.status === 'FAILED') {
+        setMessage('Payment failed. Check event history and service logs.');
+      }
+
+      return;
+    }
+
+    const orderRes = await axios.get(
       `${ORDER_API}/orders/${createdOrder.id}`,
       getAuthConfig()
     );
 
-    if (res.data.status === 'PAID') {
+    if (orderRes.data.status === 'PAID') {
       localStorage.removeItem('cart');
       setCart([]);
       setCheckoutStep('success');
-      setMessage('Payment success. A notification email will be sent if email config is available.');
+      setMessage('Payment success. Event consumers processed asynchronously.');
     }
-  }, [createdOrder]);
+  }, [activePayment, createdOrder]);
 
   useEffect(() => {
     if (checkoutStep !== 'qr' || !createdOrder) {
@@ -368,7 +397,7 @@ function CheckoutPage() {
       isActive = false;
       clearInterval(timer);
     };
-  }, [checkoutStep, createdOrder, checkPaymentStatus]);
+  }, [checkoutStep, createdOrder, activePayment, checkPaymentStatus]);
 
   if (cart.length === 0 && checkoutStep !== 'success') {
     return <Navigate to="/home" replace />;
@@ -399,6 +428,34 @@ function CheckoutPage() {
       setCheckoutStep('qr');
     } catch (err) {
       setMessage(err.response?.data?.message || 'Create order failed');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const startDemoPayment = async () => {
+    if (!createdOrder) {
+      return;
+    }
+
+    setIsProcessing(true);
+    setMessage('');
+
+    try {
+      const paymentRes = await axios.post(
+        `${PAYMENT_API}/payments`,
+        {
+          order_id: createdOrder.id,
+          idempotency_key: `demo-${createdOrder.id}`,
+        },
+        getAuthConfig()
+      );
+
+      const payment = paymentRes.data.payment || paymentRes.data;
+      setActivePayment(payment);
+      setMessage('PaymentCreated event published. Watching async consumers...');
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Create payment failed');
     } finally {
       setIsProcessing(false);
     }
@@ -459,7 +516,18 @@ function CheckoutPage() {
             )}
             <p>Order ID: {createdOrder?.id}</p>
             <h3>Amount: {createdOrder?.total_amount}</h3>
-            <p>Waiting for QR scan confirmation...</p>
+            <button onClick={startDemoPayment} disabled={isProcessing || Boolean(activePayment)}>
+              {isProcessing ? 'Submitting...' : 'Start Demo Payment'}
+            </button>
+
+            {activePayment && (
+              <div style={styles.statusBox}>
+                <strong>Payment Status: {activePayment.status}</strong>
+                <span>Payment ID: {activePayment.id}</span>
+              </div>
+            )}
+
+            <EventHistory events={eventHistory} />
           </section>
         )}
 
@@ -474,6 +542,32 @@ function CheckoutPage() {
         {message && <p>{message}</p>}
       </section>
     </main>
+  );
+}
+
+function EventHistory({ events }) {
+  if (!events.length) {
+    return (
+      <section style={styles.eventPanel}>
+        <h3>Event Log</h3>
+        <p>No events loaded yet.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section style={styles.eventPanel}>
+      <h3>Event Log</h3>
+      <div style={styles.eventList}>
+        {events.map((event) => (
+          <div key={event.id} style={styles.eventRow}>
+            <strong>{event.service_name}</strong>
+            <span>{event.event_name} - {event.status}</span>
+            <small>Retry: {event.retry_count}</small>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -612,6 +706,35 @@ const styles = {
     borderRadius: 8,
     padding: 24,
     background: '#f1f8f1',
+  },
+  statusBox: {
+    display: 'grid',
+    gap: 6,
+    width: '100%',
+    border: '1px solid #b8c7d9',
+    borderRadius: 8,
+    padding: 12,
+    background: '#f8fbff',
+  },
+  eventPanel: {
+    width: '100%',
+    border: '1px solid #ddd',
+    borderRadius: 8,
+    padding: 16,
+    background: '#fff',
+  },
+  eventList: {
+    display: 'grid',
+    gap: 8,
+  },
+  eventRow: {
+    display: 'grid',
+    gridTemplateColumns: '180px 1fr 80px',
+    gap: 8,
+    alignItems: 'center',
+    borderBottom: '1px solid #eee',
+    padding: '8px 0',
+    fontSize: 14,
   },
 };
 
