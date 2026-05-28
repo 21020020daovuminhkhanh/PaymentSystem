@@ -560,67 +560,15 @@ function AdminEventsPage() {
   const [orders, setOrders] = useState([]);
   const [events, setEvents] = useState([]);
   const [selectedOrderId, setSelectedOrderId] = useState('');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [sortOrder, setSortOrder] = useState('newest');
-  const [timePreset, setTimePreset] = useState('last24h');
-  const [startTime, setStartTime] = useState('08:00');
-  const [endTime, setEndTime] = useState('15:00');
   const [message, setMessage] = useState('');
-
-  const getTimeRange = useCallback(() => {
-    const now = new Date();
-    const sinceDate = new Date(now);
-    const untilDate = new Date(now);
-
-    if (timePreset === 'all') {
-      return {};
-    }
-
-    if (timePreset === 'last1h') {
-      sinceDate.setHours(now.getHours() - 1);
-      return {
-        since: sinceDate.toISOString(),
-        until: now.toISOString(),
-      };
-    }
-
-    if (timePreset === 'last24h') {
-      sinceDate.setDate(now.getDate() - 1);
-      return {
-        since: sinceDate.toISOString(),
-        until: now.toISOString(),
-      };
-    }
-
-    if (timePreset === 'today') {
-      sinceDate.setHours(0, 0, 0, 0);
-      untilDate.setHours(23, 59, 59, 999);
-      return {
-        since: sinceDate.toISOString(),
-        until: untilDate.toISOString(),
-      };
-    }
-
-    const [startHour, startMinute] = startTime.split(':').map(Number);
-    const [endHour, endMinute] = endTime.split(':').map(Number);
-    sinceDate.setHours(startHour || 0, startMinute || 0, 0, 0);
-    untilDate.setHours(endHour || 0, endMinute || 0, 59, 999);
-
-    return {
-      since: sinceDate.toISOString(),
-      until: untilDate.toISOString(),
-    };
-  }, [endTime, startTime, timePreset]);
 
   const loadEvents = useCallback(async () => {
     try {
-      const timeRange = getTimeRange();
       const [orderRes, eventRes] = await Promise.all([
         axios.get(`${ORDER_API}/orders`, getAuthConfig()),
         axios.get(`${PAYMENT_API}/events`, {
           ...getAuthConfig(),
           params: {
-            ...timeRange,
             limit: 300,
           },
         }),
@@ -637,7 +585,7 @@ function AdminEventsPage() {
     } catch (err) {
       setMessage(err.response?.data?.message || 'Cannot load event log');
     }
-  }, [getTimeRange, selectedOrderId]);
+  }, [selectedOrderId]);
 
   useEffect(() => {
     loadEvents();
@@ -654,8 +602,6 @@ function AdminEventsPage() {
   };
 
   const visibleEvents = useMemo(() => {
-    const normalizedSearch = searchTerm.trim().toLowerCase();
-
     const selectedOrderEvents = selectedOrderId
       ? events.filter((event) => (
         event.payload?.order_id === selectedOrderId
@@ -663,39 +609,13 @@ function AdminEventsPage() {
       ))
       : events;
 
-    const filteredEvents = normalizedSearch
-      ? selectedOrderEvents.filter((event) => {
-        const searchableText = [
-          event.service_name,
-          event.event_name,
-          event.status,
-          event.payload?.order_id,
-          event.payload?.payment_id,
-          event.payment_order_id,
-          event.customer_name,
-          event.customer_email,
-          event.user_email,
-          event.user_role,
-          event.payload?.status,
-          event.payload?.amount,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-
-        return searchableText.includes(normalizedSearch);
-      })
-      : selectedOrderEvents;
-
-    return [...filteredEvents].sort((a, b) => {
+    return [...selectedOrderEvents].sort((a, b) => {
       const first = new Date(a.created_at).getTime();
       const second = new Date(b.created_at).getTime();
 
-      return sortOrder === 'newest'
-        ? second - first
-        : first - second;
+      return second - first;
     });
-  }, [events, searchTerm, selectedOrderId, sortOrder]);
+  }, [events, selectedOrderId]);
 
   const orderRows = useMemo(() => (
     orders.map((order) => {
@@ -769,45 +689,6 @@ function AdminEventsPage() {
               </div>
             </section>
           )}
-
-          <section style={styles.adminToolbar}>
-            <input
-              type="search"
-              placeholder="Search payment, user, customer, service..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-
-            <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)}>
-              <option value="newest">Newest first</option>
-              <option value="oldest">Oldest first</option>
-            </select>
-          </section>
-
-          <section style={styles.timeToolbar}>
-            <select value={timePreset} onChange={(e) => setTimePreset(e.target.value)}>
-              <option value="last24h">Last 24 hours</option>
-              <option value="last1h">Last hour</option>
-              <option value="today">Today</option>
-              <option value="customToday">Custom today</option>
-              <option value="all">All logs</option>
-            </select>
-
-            {timePreset === 'customToday' && (
-              <>
-                <input
-                  type="time"
-                  value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
-                />
-                <input
-                  type="time"
-                  value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
-                />
-              </>
-            )}
-          </section>
 
           <EventHistory events={visibleEvents} />
         </section>
@@ -908,18 +789,6 @@ const styles = {
     display: 'flex',
     gap: 8,
     alignItems: 'center',
-  },
-  adminToolbar: {
-    display: 'grid',
-    gridTemplateColumns: 'minmax(0, 1fr) 160px',
-    gap: 12,
-    margin: '20px 0',
-  },
-  timeToolbar: {
-    display: 'grid',
-    gridTemplateColumns: '180px 120px 120px',
-    gap: 12,
-    margin: '0 0 20px',
   },
   adminShell: {
     display: 'grid',
